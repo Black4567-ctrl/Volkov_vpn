@@ -41,6 +41,13 @@ class MainActivity : FlutterActivity() {
                     VolkovVpnService.instance?.stopVpn()
                     result.success(null)
                 }
+                "readLog" -> {
+                    val file = LibboxSetup.logFile(this)
+                    val text = runCatching {
+                        if (file.exists()) file.readLines().takeLast(120).joinToString("\n") else ""
+                    }.getOrDefault("")
+                    result.success(text)
+                }
                 else -> result.notImplemented()
             }
         }

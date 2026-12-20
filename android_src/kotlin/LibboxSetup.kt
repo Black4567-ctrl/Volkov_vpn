@@ -9,6 +9,9 @@ import java.io.File
 object LibboxSetup {
     private var ready = false
 
+    fun logFile(context: Context): File =
+        File(context.applicationContext.filesDir, "core/sing-box.log")
+
     @Synchronized
     fun ensure(context: Context) {
         if (ready) return

@@ -115,13 +115,29 @@ class VolkovVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             val server = CommandServer(this, this)
             server.start()
             commandServer = server
-            server.startOrReloadService(config, OverrideOptions())
+            server.startOrReloadService(withLog(config), OverrideOptions())
             running = true
             VpnBridge.setStatus("connected")
             showNotification("Подключено: ${VpnBridge.pendingName}")
         } catch (e: Throwable) {
             Log.e(TAG, "start failed", e)
             shutdown(e.message ?: e.toString())
+        }
+    }
+
+    /** Просим ядро писать журнал в файл, чтобы его можно было показать в приложении. */
+    private fun withLog(config: String): String {
+        val file = LibboxSetup.logFile(this)
+        runCatching { file.delete() }
+        return try {
+            val root = org.json.JSONObject(config)
+            val log = root.optJSONObject("log") ?: org.json.JSONObject().also { root.put("log", it) }
+            log.put("level", "info")
+            log.put("timestamp", true)
+            log.put("output", file.path)
+            root.toString()
+        } catch (e: Exception) {
+            config
         }
     }
 

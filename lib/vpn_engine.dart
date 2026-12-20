@@ -8,6 +8,8 @@ enum VpnStatus { disconnected, connecting, connected, disconnecting }
 abstract class VpnEngine {
   Stream<VpnStatus> get status;
   Stream<String> get errors;
+  String? get serverName;
+  Future<String> readLog();
   Future<void> connect(String subscriptionUrl);
   Future<void> disconnect();
   void dispose();
@@ -22,6 +24,12 @@ class FakeVpnEngine implements VpnEngine {
 
   @override
   Stream<String> get errors => const Stream.empty();
+
+  @override
+  String? get serverName => null;
+
+  @override
+  Future<String> readLog() async => '(демо-режим, журнала нет)';
 
   @override
   Future<void> connect(String subscriptionUrl) async {

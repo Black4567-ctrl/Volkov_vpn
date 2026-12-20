@@ -55,6 +55,32 @@ class _HomeScreenState extends State<HomeScreen>
     super.dispose();
   }
 
+  Future<void> _showLog() async {
+    final log = await widget.engine.readLog();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: VolkovColors.pine,
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.85,
+        builder: (_, controller) => ListView(
+          controller: controller,
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Журнал', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            SelectableText(
+              log,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -98,12 +124,24 @@ class _HomeScreenState extends State<HomeScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Volkov_VPN',
-                style: text.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Volkov_VPN',
+                      style: text.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _showLog,
+                    icon: const Icon(Icons.article_outlined, size: 18),
+                    label: const Text('Журнал'),
+                    style: TextButton.styleFrom(foregroundColor: VolkovColors.ash),
+                  ),
+                ],
               ),
               const Spacer(),
               Center(
@@ -127,6 +165,13 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ),
               const SizedBox(height: 6),
+              if (_status == VpnStatus.connected && widget.engine.serverName != null)
+                Center(
+                  child: Text(
+                    'Сервер: ${widget.engine.serverName}',
+                    style: text.bodyMedium?.copyWith(color: VolkovColors.frost),
+                  ),
+                ),
               Center(
                 child: Text(
                   _status == VpnStatus.connected
