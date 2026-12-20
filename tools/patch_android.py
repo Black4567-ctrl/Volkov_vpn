@@ -41,6 +41,11 @@ if not aar.exists():
     fail("нет android_libs/libbox.aar — сначала соберите ядро (см. README)")
 shutil.copy(aar, libs / "libbox.aar")
 
+# 2b. Иконки и прочие ресурсы приложения
+res_src = ROOT / "android_src/res"
+if res_src.exists():
+    shutil.copytree(res_src, APP / "src/main/res", dirs_exist_ok=True)
+
 # 3. AndroidManifest.xml
 manifest = APP / "src/main/AndroidManifest.xml"
 text = manifest.read_text(encoding="utf-8")
