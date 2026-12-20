@@ -1,0 +1,71 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+env:
+  SING_BOX_VERSION: v1.13.21
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout sing-box
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: ${{ env.SING_BOX_VERSION }}
+          path: sing-box
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.12"
+          cache: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+
+      - name: Build libbox.aar (sing-box core for Android, arm64)
+        working-directory: sing-box
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+          mkdir -p "$GITHUB_WORKSPACE/android_libs"
+          cp libbox.aar "$GITHUB_WORKSPACE/android_libs/libbox.aar"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: flutter create --platforms=android --org com.volkov --project-name volkov_vpn .
+
+      - name: Patch Android project
+        run: python3 tools/patch_android.py
+
+      - run: flutter pub get
+
+      - name: Build APK
+        run: flutter build apk --release --target-platform android-arm64 --no-shrink
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Volkov_VPN-arm64
+          path: build/app/outputs/flutter-apk/app-release.apk
