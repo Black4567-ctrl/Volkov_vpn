@@ -6,7 +6,10 @@ on:
     branches: [main]
 
 env:
-  SING_BOX_VERSION: v1.13.21
+  # Ядро — форк sing-box с поддержкой XHTTP (Leadaxe/sing-box-lx, версия 1.13.13-lx.15).
+  # Закреплён конкретный коммит, а не тег: так содержимое не может измениться незаметно.
+  SING_BOX_REPO: Leadaxe/sing-box-lx
+  SING_BOX_REF: c7a2592e750406ade9ebaae1d0fdb7482fc0773e
 
 jobs:
   apk:
@@ -15,12 +18,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout sing-box
+      - name: Checkout sing-box (fork with XHTTP)
         uses: actions/checkout@v4
         with:
-          repository: SagerNet/sing-box
-          ref: ${{ env.SING_BOX_VERSION }}
+          repository: ${{ env.SING_BOX_REPO }}
+          ref: ${{ env.SING_BOX_REF }}
           path: sing-box
+
+      - name: Fetch wireguard-go submodule
+        working-directory: sing-box
+        run: git submodule update --init submodules/wireguard-go
 
       - uses: actions/setup-go@v5
         with:
@@ -45,6 +52,9 @@ jobs:
         run: |
           make lib_install
           export PATH="$PATH:$(go env GOPATH)/bin"
+          sed -i 's/"with_wireguard", //' cmd/internal/build_libbox/main.go
+          sed -i 's/"with_xhttp", "with_awg"/"with_xhttp"/' cmd/internal/build_libbox/main.go
+          grep -n 'sharedTags = append' cmd/internal/build_libbox/main.go
           go run ./cmd/internal/build_libbox -target android -platform android/arm64
           mkdir -p "$GITHUB_WORKSPACE/android_libs"
           cp libbox.aar "$GITHUB_WORKSPACE/android_libs/libbox.aar"
