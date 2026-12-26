@@ -26,8 +26,21 @@ class UnsupportedLinkException implements Exception {
 
 /// Результат разбора подписки: подходящие серверы и пропущенные (с причиной).
 class ParseResult {
-  ParseResult(this.nodes, this.skipped);
+  ParseResult(
+    this.nodes,
+    this.skipped, {
+    this.title = '',
+    this.used = 0,
+    this.total = 0,
+    this.expire = 0,
+  });
 
   final List<ProxyNode> nodes;
   final List<String> skipped;
+
+  /// Данные из заголовков подписки (если сервер их отдал).
+  final String title;
+  final int used;
+  final int total;
+  final int expire;
 }

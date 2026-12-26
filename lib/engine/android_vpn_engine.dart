@@ -95,16 +95,42 @@ class AndroidVpnEngine implements VpnEngine {
   }
 
   String _describe(ProxyNode n) {
+    final type = n.outbound['type'];
+    final parts = <String>[
+      switch (type) {
+        'vless' => 'VLESS',
+        'trojan' => 'Trojan',
+        'vmess' => 'VMess',
+        'shadowsocks' => 'Shadowsocks',
+        _ => 'Hysteria2',
+      },
+    ];
+    if (type == 'vless' || type == 'trojan' || type == 'vmess') {
+      final transport = n.outbound['transport'];
+      final kind = transport is Map ? transport['type'] : null;
+      parts.add(switch (kind) {
+        'ws' => 'WebSocket',
+        'grpc' => 'gRPC',
+        'httpupgrade' => 'HTTPUpgrade',
+        'http' => 'HTTP/2',
+        _ => 'TCP',
+      });
+    }
     final tls = n.outbound['tls'];
-    final reality = tls is Map && tls['reality'] != null;
-    final proto = switch (n.outbound['type']) {
-      'vless' => 'VLESS',
-      'trojan' => 'Trojan',
-      'vmess' => 'VMess',
-      'shadowsocks' => 'Shadowsocks',
-      _ => 'Hysteria2',
-    };
-    return reality ? '$proto · Reality' : proto;
+    if (tls is Map && tls['reality'] != null) parts.add('Reality');
+    return parts.join(' · ');
+  }
+
+  @override
+  Future<SubscriptionInfo> checkSubscription(String input) async {
+    final r = await loadNodes(input.trim());
+    return SubscriptionInfo(
+      title: r.title,
+      servers: r.nodes.length,
+      used: r.used,
+      total: r.total,
+      expire: r.expire,
+    );
   }
 
   @override

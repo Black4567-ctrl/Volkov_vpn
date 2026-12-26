@@ -9,7 +9,58 @@ import 'proxy_node.dart';
 Future<ParseResult> loadNodes(String input) async {
   final text = input.trim();
   final isUrl = text.startsWith('http://') || text.startsWith('https://');
-  return parseSubscription(isUrl ? await _download(text) : text);
+  if (!isUrl) return parseSubscription(text);
+
+  final d = await _download(text);
+  final r = parseSubscription(d.body);
+  final info = _parseUserInfo(d.userInfo);
+  return ParseResult(
+    r.nodes,
+    r.skipped,
+    title: d.title,
+    used: (info['upload'] ?? 0) + (info['download'] ?? 0),
+    total: info['total'] ?? 0,
+    expire: info['expire'] ?? 0,
+  );
+}
+
+class _Download {
+  _Download(this.body, this.userInfo, this.title);
+
+  final String body;
+  final String? userInfo;
+  final String title;
+}
+
+/// Заголовок subscription-userinfo: upload=…; download=…; total=…; expire=…
+Map<String, int> _parseUserInfo(String? header) {
+  final result = <String, int>{};
+  if (header == null) return result;
+  for (final part in header.split(';')) {
+    final kv = part.trim().split('=');
+    if (kv.length != 2) continue;
+    final raw = kv[1].trim();
+    final value = int.tryParse(raw) ?? double.tryParse(raw)?.toInt();
+    if (value != null) result[kv[0].trim().toLowerCase()] = value;
+  }
+  return result;
+}
+
+String _titleFrom(String? raw) {
+  if (raw == null) return '';
+  var t = raw.trim();
+  if (t.startsWith('base64:')) {
+    try {
+      t = utf8.decode(base64.decode(base64.normalize(t.substring(7))));
+    } catch (_) {
+      return '';
+    }
+  } else {
+    try {
+      t = Uri.decodeComponent(t);
+    } catch (_) {}
+  }
+  return t.trim();
 }
 
 ParseResult parseSubscription(String body) {
@@ -68,7 +119,7 @@ String? _tryBase64(String s) {
   }
 }
 
-Future<String> _download(String url) async {
+Future<_Download> _download(String url) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   try {
     final req = await client.getUrl(Uri.parse(url));
@@ -79,7 +130,14 @@ Future<String> _download(String url) async {
         'Сервер подписки ответил кодом ${res.statusCode}',
       );
     }
-    return await res.transform(utf8.decoder).join();
+    String? userInfo;
+    String title = '';
+    try {
+      userInfo = res.headers.value('subscription-userinfo');
+      title = _titleFrom(res.headers.value('profile-title'));
+    } catch (_) {}
+    final body = await res.transform(utf8.decoder).join();
+    return _Download(body, userInfo, title);
   } on IOException catch (e) {
     throw UnsupportedLinkException('Не удалось загрузить подписку: $e');
   } on TimeoutException {
