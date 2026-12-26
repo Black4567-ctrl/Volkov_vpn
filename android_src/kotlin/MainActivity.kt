@@ -41,6 +41,26 @@ class MainActivity : FlutterActivity() {
                     VolkovVpnService.instance?.stopVpn()
                     result.success(null)
                 }
+                "saveText" -> {
+                    val key = call.argument<String>("key")
+                    if (key == null) {
+                        result.error("bad_args", "key is null", null)
+                    } else {
+                        getSharedPreferences("volkov", MODE_PRIVATE).edit()
+                            .putString(key, call.argument<String>("value") ?: "")
+                            .apply()
+                        result.success(null)
+                    }
+                }
+                "loadText" -> {
+                    val key = call.argument<String>("key")
+                    val value = if (key == null) {
+                        null
+                    } else {
+                        getSharedPreferences("volkov", MODE_PRIVATE).getString(key, null)
+                    }
+                    result.success(value)
+                }
                 "readLog" -> {
                     val file = LibboxSetup.logFile(this)
                     val text = runCatching {

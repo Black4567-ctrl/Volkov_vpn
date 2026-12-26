@@ -23,3 +23,11 @@ class UnsupportedLinkException implements Exception {
   @override
   String toString() => message;
 }
+
+/// Результат разбора подписки: подходящие серверы и пропущенные (с причиной).
+class ParseResult {
+  ParseResult(this.nodes, this.skipped);
+
+  final List<ProxyNode> nodes;
+  final List<String> skipped;
+}

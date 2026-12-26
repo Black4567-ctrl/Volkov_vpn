@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'storage.dart';
 import 'theme.dart';
 import 'vpn_engine.dart';
 import 'wolf_mark.dart';
@@ -22,6 +23,9 @@ class _HomeScreenState extends State<HomeScreen>
   late final StreamSubscription<VpnStatus> _sub;
   late final StreamSubscription<String> _errSub;
   VpnStatus _status = VpnStatus.disconnected;
+  String? _serverLabel; // имя выбранного сервера, null = авто
+  final _store = AppStorage();
+  bool _loadingServers = false;
 
   @override
   void initState() {
@@ -42,6 +46,17 @@ class _HomeScreenState extends State<HomeScreen>
         case VpnStatus.disconnected:
           _awake.reverse();
       }
+    });
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    final sub = await _store.load('subscription') ?? '';
+    final server = await _store.load('server_name') ?? '';
+    if (!mounted || sub.isEmpty) return;
+    setState(() {
+      _link.text = sub;
+      _serverLabel = server.isEmpty ? null : server;
     });
   }
 
@@ -98,6 +113,57 @@ class _HomeScreenState extends State<HomeScreen>
         VpnStatus.disconnecting => 'Отключаемся…',
       };
 
+  Future<void> _pickServer() async {
+    final url = _link.text.trim();
+    if (url.isEmpty) {
+      _showError('Сначала вставьте ссылку на подписку');
+      return;
+    }
+    setState(() => _loadingServers = true);
+    List<ServerEntry>? servers;
+    try {
+      servers = await widget.engine.listServers(url);
+    } catch (e) {
+      _showError(e.toString());
+    } finally {
+      if (mounted) setState(() => _loadingServers = false);
+    }
+    if (servers == null || !mounted) return;
+    final list = servers;
+
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: VolkovColors.pine,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.auto_awesome, color: VolkovColors.amber),
+                title: const Text('Авто — первый рабочий'),
+                onTap: () => Navigator.pop(ctx, -1),
+              ),
+              for (var i = 0; i < list.length; i++)
+                ListTile(
+                  title: Text(list[i].name),
+                  subtitle: Text(list[i].type),
+                  onTap: () => Navigator.pop(ctx, i),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _serverLabel = picked < 0 ? null : list[picked].name;
+    });
+    await _store.save('server_name', _serverLabel ?? '');
+  }
+
   Future<void> _toggle() async {
     if (_busy) return;
     if (_status == VpnStatus.connected) {
@@ -111,7 +177,9 @@ class _HomeScreenState extends State<HomeScreen>
       );
       return;
     }
-    await widget.engine.connect(url);
+    await _store.save('subscription', url);
+    await _store.save('server_name', _serverLabel ?? '');
+    await widget.engine.connect(url, serverName: _serverLabel);
   }
 
   @override
@@ -126,6 +194,15 @@ class _HomeScreenState extends State<HomeScreen>
             children: [
               Row(
                 children: [
+                  ClipOval(
+                    child: Image.asset(
+                      'assets/avatar.png',
+                      width: 34,
+                      height: 34,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Volkov_VPN',
@@ -185,9 +262,35 @@ class _HomeScreenState extends State<HomeScreen>
                 controller: _link,
                 enabled: _status == VpnStatus.disconnected,
                 keyboardType: TextInputType.url,
+                onChanged: (_) {
+                  if (_serverLabel != null) {
+                    setState(() => _serverLabel = null);
+                  }
+                },
                 decoration: const InputDecoration(
                   hintText: 'Ссылка на подписку или vless:// / hysteria2://',
                   prefixIcon: Icon(Icons.link, color: VolkovColors.ash),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _status == VpnStatus.disconnected && !_loadingServers
+                    ? _pickServer
+                    : null,
+                icon: _loadingServers
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.dns_outlined, size: 18),
+                label: Text(
+                  _serverLabel ?? 'Сервер: авто (нажмите, чтобы выбрать)',
+                  overflow: TextOverflow.ellipsis,
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: VolkovColors.frost,
+                  side: const BorderSide(color: VolkovColors.moss),
                 ),
               ),
             ],

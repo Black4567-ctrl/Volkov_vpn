@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'proxy_node.dart';
 
-/// Разбирает ссылку vless:// или hysteria2:// (hy2://) в сервер для sing-box.
+/// Разбирает ссылку vless://, trojan://, vmess://, ss://, hysteria2:// (hy2://)
+/// в сервер для sing-box.
 ProxyNode parseLink(String raw) {
   var link = raw.trim();
   var name = '';
@@ -9,6 +12,11 @@ ProxyNode parseLink(String raw) {
     name = _decode(link.substring(hash + 1));
     link = link.substring(0, hash);
   }
+
+  final sep = link.indexOf('://');
+  final scheme = sep > 0 ? link.substring(0, sep) : '';
+  if (scheme == 'vmess') return _vmess(link, name);
+  if (scheme == 'ss') return _shadowsocks(link, name);
 
   final Uri uri;
   try {
@@ -20,12 +28,15 @@ ProxyNode parseLink(String raw) {
   switch (uri.scheme) {
     case 'vless':
       return _vless(uri, name);
+    case 'trojan':
+      return _trojan(uri, name);
     case 'hysteria2':
     case 'hy2':
       return _hysteria2(uri, name);
     default:
       throw UnsupportedLinkException(
-        'Протокол «${uri.scheme}» не поддерживается (нужны VLESS и Hysteria2)',
+        'Протокол «${uri.scheme}» не поддерживается '
+        '(нужны VLESS, Trojan, VMess, Shadowsocks или Hysteria2)',
       );
   }
 }
@@ -38,8 +49,150 @@ String _decode(String s) {
   }
 }
 
+String? _b64(String s) {
+  try {
+    final cleaned = s.trim().replaceAll('-', '+').replaceAll('_', '/');
+    return utf8.decode(base64.decode(base64.normalize(cleaned)));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Общие параметры ссылки (query) в виде обычной карты.
+Map<String, String> _query(Uri uri) {
+  try {
+    return uri.queryParameters;
+  } catch (_) {
+    throw UnsupportedLinkException('В ссылке есть неверно закодированные символы');
+  }
+}
+
+/// TLS-блок (tls или reality). Возвращает null, если шифрования транспорта нет.
+Map<String, dynamic>? _tlsFrom(
+  Map<String, String> q,
+  String host, {
+  required String security,
+}) {
+  if (security.isEmpty || security == 'none') return null;
+  if (security != 'tls' && security != 'reality') {
+    throw UnsupportedLinkException('Защита «$security» не поддерживается');
+  }
+
+  final sni = (q['sni'] ?? '').isNotEmpty ? q['sni']! : host;
+  final tls = <String, dynamic>{'enabled': true, 'server_name': sni};
+
+  final alpn = (q['alpn'] ?? '').split(',').where((e) => e.isNotEmpty).toList();
+  if (alpn.isNotEmpty) tls['alpn'] = alpn;
+
+  var fp = q['fp'] ?? '';
+  if (security == 'reality') {
+    final pbk = q['pbk'] ?? '';
+    if (pbk.isEmpty) {
+      throw UnsupportedLinkException('В ссылке Reality нет публичного ключа (pbk)');
+    }
+    tls['reality'] = {
+      'enabled': true,
+      'public_key': pbk,
+      'short_id': q['sid'] ?? '',
+    };
+    if (fp.isEmpty) fp = 'chrome';
+  } else if (q['allowInsecure'] == '1' || q['insecure'] == '1') {
+    tls['insecure'] = true;
+  }
+  if (fp.isNotEmpty) {
+    // Неизвестные ядру отпечатки (randomizednoalpn, golang и т.п.) заменяем на chrome.
+    const known = {
+      'chrome', 'firefox', 'safari', 'ios', 'android',
+      'edge', '360', 'qq', 'random', 'randomized',
+    };
+    if (!known.contains(fp)) fp = 'chrome';
+    tls['utls'] = {'enabled': true, 'fingerprint': fp};
+  }
+  return tls;
+}
+
+/// Транспорт (ws / grpc / httpupgrade / http). Для обычного TCP возвращает null.
+Map<String, dynamic>? _transportFrom(Map<String, String> q, String host) {
+  final type = (q['type'] ?? '').isEmpty ? 'tcp' : q['type']!;
+  final hostParam = q['host'] ?? '';
+  final path = q['path'] ?? '';
+  // Если в ссылке нет host, используем sni или адрес сервера как заголовок Host.
+  final hostHeader = hostParam.isNotEmpty
+      ? hostParam
+      : ((q['sni'] ?? '').isNotEmpty ? q['sni']! : host);
+
+  switch (type) {
+    case 'tcp':
+      if ((q['headerType'] ?? 'none') == 'http') {
+        throw UnsupportedLinkException('TCP с HTTP-маскировкой не поддерживается');
+      }
+      return null;
+    case 'ws':
+      var p = path.isEmpty ? '/' : path;
+      final ws = <String, dynamic>{
+        'type': 'ws',
+        'headers': {'Host': hostHeader},
+      };
+      final ed = RegExp(r'[?&]ed=(\d+)').firstMatch(p);
+      if (ed != null) {
+        ws['max_early_data'] = int.parse(ed.group(1)!);
+        ws['early_data_header_name'] = 'Sec-WebSocket-Protocol';
+        p = p.replaceFirst(RegExp(r'[?&]ed=\d+'), '');
+      }
+      ws['path'] = p;
+      return ws;
+    case 'grpc':
+      return {'type': 'grpc', 'service_name': q['serviceName'] ?? ''};
+    case 'httpupgrade':
+      return {
+        'type': 'httpupgrade',
+        'path': path.isEmpty ? '/' : path,
+        'host': hostHeader,
+      };
+    case 'http':
+    case 'h2':
+      return {
+        'type': 'http',
+        'path': path.isEmpty ? '/' : path,
+        if (hostParam.isNotEmpty) 'host': hostParam.split(','),
+      };
+    case 'xhttp':
+    case 'splithttp':
+      throw UnsupportedLinkException(
+        'Транспорт XHTTP ядро sing-box не поддерживает. '
+        'Нужен сервер с TCP, WebSocket, gRPC или HTTPUpgrade.',
+      );
+    default:
+      throw UnsupportedLinkException('Транспорт «$type» не поддерживается');
+  }
+}
+
+(String, int) _hostPort(String s) {
+  final t = s.trim();
+  String host;
+  String portText;
+  if (t.startsWith('[')) {
+    final end = t.indexOf(']');
+    if (end < 0) throw UnsupportedLinkException('Неверный адрес сервера');
+    host = t.substring(1, end);
+    portText = t.substring(end + 1).replaceFirst(':', '');
+  } else {
+    final i = t.lastIndexOf(':');
+    if (i < 0) throw UnsupportedLinkException('В ссылке нет порта сервера');
+    host = t.substring(0, i);
+    portText = t.substring(i + 1);
+  }
+  final port = int.tryParse(portText);
+  if (host.isEmpty || port == null) {
+    throw UnsupportedLinkException('Неверный адрес или порт сервера');
+  }
+  return (host, port);
+}
+
+// ------------------------------------------------------------------ VLESS
+
 ProxyNode _vless(Uri uri, String name) {
-  final q = uri.queryParameters;
+  final q = _query(uri);
   final uuid = _decode(uri.userInfo);
   if (uuid.isEmpty || uri.host.isEmpty) {
     throw UnsupportedLinkException('В ссылке VLESS нет UUID или адреса сервера');
@@ -54,78 +207,19 @@ ProxyNode _vless(Uri uri, String name) {
     'packet_encoding': 'xudp',
   };
 
-  final flow = q['flow'] ?? '';
+  var flow = q['flow'] ?? '';
+  // Некоторые панели отдают xtls-rprx-vision-udp443, а ядро знает только xtls-rprx-vision.
+  if (flow.startsWith('xtls-rprx-vision')) {
+    flow = 'xtls-rprx-vision';
+  } else if (flow.isNotEmpty) {
+    throw UnsupportedLinkException('Flow «$flow» не поддерживается');
+  }
   if (flow.isNotEmpty) out['flow'] = flow;
 
-  final security = q['security'] ?? 'none';
-  if (security == 'tls' || security == 'reality') {
-    final sni = (q['sni'] ?? '').isNotEmpty ? q['sni']! : uri.host;
-    final tls = <String, dynamic>{'enabled': true, 'server_name': sni};
-
-    final alpn = (q['alpn'] ?? '').split(',').where((e) => e.isNotEmpty).toList();
-    if (alpn.isNotEmpty) tls['alpn'] = alpn;
-
-    var fp = q['fp'] ?? '';
-    if (security == 'reality') {
-      final pbk = q['pbk'] ?? '';
-      if (pbk.isEmpty) {
-        throw UnsupportedLinkException('В ссылке Reality нет публичного ключа (pbk)');
-      }
-      tls['reality'] = {
-        'enabled': true,
-        'public_key': pbk,
-        'short_id': q['sid'] ?? '',
-      };
-      if (fp.isEmpty) fp = 'chrome';
-    } else if (q['allowInsecure'] == '1' || q['insecure'] == '1') {
-      tls['insecure'] = true;
-    }
-    if (fp.isNotEmpty) {
-      tls['utls'] = {'enabled': true, 'fingerprint': fp};
-    }
-    out['tls'] = tls;
-  } else if (security != 'none' && security.isNotEmpty) {
-    throw UnsupportedLinkException('Защита «$security» не поддерживается');
-  }
-
-  final type = q['type'] ?? 'tcp';
-  final host = q['host'] ?? '';
-  final path = q['path'] ?? '';
-  switch (type) {
-    case 'tcp':
-      if ((q['headerType'] ?? 'none') == 'http') {
-        throw UnsupportedLinkException('TCP с HTTP-маскировкой не поддерживается');
-      }
-    case 'ws':
-      out['transport'] = {
-        'type': 'ws',
-        'path': path.isEmpty ? '/' : path,
-        if (host.isNotEmpty) 'headers': {'Host': host},
-      };
-    case 'grpc':
-      out['transport'] = {'type': 'grpc', 'service_name': q['serviceName'] ?? ''};
-    case 'httpupgrade':
-      out['transport'] = {
-        'type': 'httpupgrade',
-        'path': path.isEmpty ? '/' : path,
-        if (host.isNotEmpty) 'host': host,
-      };
-    case 'http':
-    case 'h2':
-      out['transport'] = {
-        'type': 'http',
-        'path': path.isEmpty ? '/' : path,
-        if (host.isNotEmpty) 'host': host.split(','),
-      };
-    case 'xhttp':
-    case 'splithttp':
-      throw UnsupportedLinkException(
-        'Транспорт XHTTP ядро sing-box не поддерживает. '
-        'Нужен сервер с TCP, WebSocket, gRPC или HTTPUpgrade.',
-      );
-    default:
-      throw UnsupportedLinkException('Транспорт «$type» не поддерживается');
-  }
+  final tls = _tlsFrom(q, uri.host, security: q['security'] ?? 'none');
+  if (tls != null) out['tls'] = tls;
+  final transport = _transportFrom(q, uri.host);
+  if (transport != null) out['transport'] = transport;
 
   return ProxyNode(
     name: name.isEmpty ? uri.host : name,
@@ -135,8 +229,159 @@ ProxyNode _vless(Uri uri, String name) {
   );
 }
 
+// ------------------------------------------------------------------ Trojan
+
+ProxyNode _trojan(Uri uri, String name) {
+  final q = _query(uri);
+  final password = _decode(uri.userInfo);
+  if (password.isEmpty || uri.host.isEmpty) {
+    throw UnsupportedLinkException('В ссылке Trojan нет пароля или адреса сервера');
+  }
+  final port = uri.hasPort ? uri.port : 443;
+
+  final out = <String, dynamic>{
+    'type': 'trojan',
+    'server': uri.host,
+    'server_port': port,
+    'password': password,
+  };
+  final tls = _tlsFrom(q, uri.host, security: q['security'] ?? 'tls');
+  if (tls != null) out['tls'] = tls;
+  final transport = _transportFrom(q, uri.host);
+  if (transport != null) out['transport'] = transport;
+
+  return ProxyNode(
+    name: name.isEmpty ? uri.host : name,
+    server: uri.host,
+    port: port,
+    outbound: out,
+  );
+}
+
+// ------------------------------------------------------------------ VMess
+
+ProxyNode _vmess(String link, String name) {
+  final text = _b64(link.substring('vmess://'.length));
+  if (text == null) throw UnsupportedLinkException('Не удалось разобрать ссылку VMess');
+
+  final Map<String, dynamic> j;
+  try {
+    j = Map<String, dynamic>.from(jsonDecode(text) as Map);
+  } catch (_) {
+    throw UnsupportedLinkException('Не удалось разобрать ссылку VMess');
+  }
+  String s(String k) => (j[k] ?? '').toString();
+
+  final host = s('add');
+  final port = int.tryParse(s('port')) ?? 0;
+  final uuid = s('id');
+  if (host.isEmpty || port == 0 || uuid.isEmpty) {
+    throw UnsupportedLinkException('В ссылке VMess нет адреса, порта или UUID');
+  }
+
+  final out = <String, dynamic>{
+    'type': 'vmess',
+    'server': host,
+    'server_port': port,
+    'uuid': uuid,
+    'security': s('scy').isEmpty ? 'auto' : s('scy'),
+    'alter_id': int.tryParse(s('aid')) ?? 0,
+  };
+
+  final q = <String, String>{
+    'type': s('net'),
+    'host': s('host'),
+    'path': s('path'),
+    'serviceName': s('path'),
+    'headerType': s('type'),
+    'sni': s('sni'),
+    'alpn': s('alpn'),
+    'fp': s('fp'),
+    'allowInsecure': s('allowInsecure') == '1' ? '1' : '',
+  };
+  final tls = _tlsFrom(q, host, security: s('tls') == 'tls' ? 'tls' : 'none');
+  if (tls != null) out['tls'] = tls;
+  final transport = _transportFrom(q, host);
+  if (transport != null) out['transport'] = transport;
+
+  final title = name.isEmpty ? s('ps') : name;
+  return ProxyNode(
+    name: title.isEmpty ? host : title,
+    server: host,
+    port: port,
+    outbound: out,
+  );
+}
+
+// ------------------------------------------------------------------ Shadowsocks
+
+ProxyNode _shadowsocks(String link, String name) {
+  var body = link.substring('ss://'.length);
+  var query = '';
+  final qi = body.indexOf('?');
+  if (qi >= 0) {
+    query = body.substring(qi + 1);
+    body = body.substring(0, qi);
+  }
+  if (body.endsWith('/')) body = body.substring(0, body.length - 1);
+
+  String userInfo;
+  String hostPort;
+  final at = body.lastIndexOf('@');
+  if (at >= 0) {
+    userInfo = body.substring(0, at);
+    hostPort = body.substring(at + 1);
+    if (userInfo.contains(':')) {
+      userInfo = _decode(userInfo);
+    } else {
+      userInfo = _b64(userInfo) ?? '';
+    }
+  } else {
+    final decoded = _b64(body);
+    final i = decoded == null ? -1 : decoded.lastIndexOf('@');
+    if (decoded == null || i < 0) {
+      throw UnsupportedLinkException('Не удалось разобрать ссылку Shadowsocks');
+    }
+    userInfo = decoded.substring(0, i);
+    hostPort = decoded.substring(i + 1);
+  }
+
+  final colon = userInfo.indexOf(':');
+  if (colon <= 0) {
+    throw UnsupportedLinkException('Не удалось разобрать ссылку Shadowsocks');
+  }
+  final method = userInfo.substring(0, colon);
+  final password = userInfo.substring(colon + 1);
+
+  if (query.isNotEmpty) {
+    Map<String, String> q = const {};
+    try {
+      q = Uri.splitQueryString(query);
+    } catch (_) {}
+    if ((q['plugin'] ?? '').isNotEmpty) {
+      throw UnsupportedLinkException('Плагины Shadowsocks не поддерживаются');
+    }
+  }
+
+  final (host, port) = _hostPort(hostPort);
+  return ProxyNode(
+    name: name.isEmpty ? host : name,
+    server: host,
+    port: port,
+    outbound: {
+      'type': 'shadowsocks',
+      'server': host,
+      'server_port': port,
+      'method': method,
+      'password': password,
+    },
+  );
+}
+
+// ------------------------------------------------------------------ Hysteria2
+
 ProxyNode _hysteria2(Uri uri, String name) {
-  final q = uri.queryParameters;
+  final q = _query(uri);
   final auth = _decode(uri.userInfo);
   if (auth.isEmpty || uri.host.isEmpty) {
     throw UnsupportedLinkException('В ссылке Hysteria2 нет пароля или адреса сервера');

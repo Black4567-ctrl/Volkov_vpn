@@ -2,6 +2,14 @@ import 'dart:async';
 
 enum VpnStatus { disconnected, connecting, connected, disconnecting }
 
+/// Сервер для списка выбора (адрес намеренно не показываем).
+class ServerEntry {
+  const ServerEntry(this.name, this.type);
+
+  final String name;
+  final String type;
+}
+
 /// Всё, что нужно интерфейсу от VPN-движка. Настоящая реализация —
 /// платформенный код (Android VpnService, iOS NetworkExtension и т.д.)
 /// плюс ядро (sing-box, Xray и т.п.), подключённое через platform channel / FFI.
@@ -10,7 +18,8 @@ abstract class VpnEngine {
   Stream<String> get errors;
   String? get serverName;
   Future<String> readLog();
-  Future<void> connect(String subscriptionUrl);
+  Future<List<ServerEntry>> listServers(String input);
+  Future<void> connect(String subscriptionUrl, {String? serverName});
   Future<void> disconnect();
   void dispose();
 }
@@ -32,7 +41,13 @@ class FakeVpnEngine implements VpnEngine {
   Future<String> readLog() async => '(демо-режим, журнала нет)';
 
   @override
-  Future<void> connect(String subscriptionUrl) async {
+  Future<List<ServerEntry>> listServers(String input) async => const [
+        ServerEntry('Демо-сервер 1', 'VLESS · Reality'),
+        ServerEntry('Демо-сервер 2', 'Hysteria2'),
+      ];
+
+  @override
+  Future<void> connect(String subscriptionUrl, {String? serverName}) async {
     _controller.add(VpnStatus.connecting);
     await Future<void>.delayed(const Duration(seconds: 2));
     _controller.add(VpnStatus.connected);

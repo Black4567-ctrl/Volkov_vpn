@@ -3,14 +3,15 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../storage.dart';
 import '../vpn_engine.dart';
 import 'config_builder.dart';
 import 'proxy_node.dart';
 import 'subscription.dart';
 
 /// Связывает интерфейс с нативным Android-сервисом (VpnService + sing-box).
-/// Пробует серверы из подписки по очереди: после подключения проверяет, что
-/// интернет через туннель действительно работает, иначе берёт следующий.
+/// Пробует серверы из подписки по очереди (или выбранный вручную): после
+/// подключения проверяет, что интернет через туннель действительно работает.
 class AndroidVpnEngine implements VpnEngine {
   AndroidVpnEngine() {
     _events = _eventChannel.receiveBroadcastStream().listen(_onEvent);
@@ -18,8 +19,9 @@ class AndroidVpnEngine implements VpnEngine {
 
   static const _method = MethodChannel('volkov/vpn');
   static const _eventChannel = EventChannel('volkov/vpn/events');
-  static const _maxNodes = 5;
+  static const _maxNodes = 12;
 
+  final _store = AppStorage();
   final _status = StreamController<VpnStatus>.broadcast();
   final _errors = StreamController<String>.broadcast();
   final _raw = StreamController<VpnStatus>.broadcast();
@@ -29,7 +31,9 @@ class AndroidVpnEngine implements VpnEngine {
   VpnStatus _current = VpnStatus.disconnected;
   VpnStatus _rawCurrent = VpnStatus.disconnected;
   bool _switching = false;
+  bool _coreStarted = false;
   String? _serverName;
+  List<String> _skipped = const [];
 
   @override
   String? get serverName => _serverName;
@@ -82,22 +86,78 @@ class AndroidVpnEngine implements VpnEngine {
     }
   }
 
+  // ------------------------------------------------------------ серверы
+
+  Future<List<ProxyNode>> _load(String input) async {
+    final result = await loadNodes(input);
+    _skipped = result.skipped;
+    return result.nodes;
+  }
+
+  String _describe(ProxyNode n) {
+    final tls = n.outbound['tls'];
+    final reality = tls is Map && tls['reality'] != null;
+    final proto = switch (n.outbound['type']) {
+      'vless' => 'VLESS',
+      'trojan' => 'Trojan',
+      'vmess' => 'VMess',
+      'shadowsocks' => 'Shadowsocks',
+      _ => 'Hysteria2',
+    };
+    return reality ? '$proto · Reality' : proto;
+  }
+
   @override
-  Future<void> connect(String subscriptionUrl) async {
+  Future<List<ServerEntry>> listServers(String input) async {
+    final nodes = await _load(input.trim());
+    return [for (final n in nodes) ServerEntry(n.name, _describe(n))];
+  }
+
+  /// В авто-режиме сначала пробуем сервер, который работал в прошлый раз.
+  Future<List<ProxyNode>> _autoOrder(List<ProxyNode> nodes) async {
+    final list = [...nodes];
+    final last = await _store.load('last_ok') ?? '';
+    if (last.isNotEmpty) {
+      final i = list.indexWhere((n) => n.name == last);
+      if (i > 0) list.insert(0, list.removeAt(i));
+    }
+    return list.take(_maxNodes).toList();
+  }
+
+  // ------------------------------------------------------------ подключение
+
+  @override
+  Future<void> connect(String subscriptionUrl, {String? serverName}) async {
     _notes.clear();
     _serverName = null;
     _switching = true;
     _current = VpnStatus.connecting;
     _status.add(_current);
     try {
-      final nodes = await loadNodes(subscriptionUrl);
-      final candidates = nodes.take(_maxNodes).toList();
-      _note('Серверов в подписке: ${nodes.length}, проверяю ${candidates.length}');
+      final nodes = await _load(subscriptionUrl.trim());
+      for (final s in _skipped) {
+        _note('Пропущен: $s');
+      }
+
+      final wanted = serverName ?? '';
+      final index = wanted.isEmpty ? -1 : nodes.indexWhere((n) => n.name == wanted);
+      List<ProxyNode> candidates;
+      if (index >= 0) {
+        candidates = [nodes[index]];
+      } else {
+        if (wanted.isNotEmpty) {
+          _note('Выбранный сервер «$wanted» не найден в подписке, перехожу на авто');
+        }
+        candidates = await _autoOrder(nodes);
+      }
+      _note('Подходящих серверов: ${nodes.length}, пробую: ${candidates.length}');
+
       for (var i = 0; i < candidates.length; i++) {
         final node = candidates[i];
-        final label = '${i + 1}/${candidates.length} «${node.name}» (${node.outbound['type']})';
+        final label = '${i + 1}/${candidates.length} «${node.name}» (${_describe(node)})';
         if (await _tryNode(node, label)) {
           _serverName = node.name;
+          await _store.save('last_ok', node.name);
           _switching = false;
           _current = VpnStatus.connected;
           _status.add(_current);
@@ -105,7 +165,7 @@ class AndroidVpnEngine implements VpnEngine {
         }
         await _stopAndWait();
       }
-      _fail('Ни один сервер из подписки не работает. Откройте «Журнал».');
+      _fail('Сервер не отвечает. Откройте «Журнал» — там причина.');
     } on PlatformException catch (e) {
       _note('Платформа: ${e.message ?? e.code}');
       await _stopAndWait();
@@ -117,16 +177,61 @@ class AndroidVpnEngine implements VpnEngine {
     }
   }
 
-  Future<bool> _tryNode(ProxyNode node, String label) async {
+  /// Заранее узнаём IP сервера обычным DNS телефона (пока VPN выключен),
+  /// чтобы ядру не приходилось резолвить домен через DoH.
+  Future<ProxyNode> _resolved(ProxyNode node) async {
+    if (InternetAddress.tryParse(node.server) != null) return node;
+    try {
+      final found = await InternetAddress.lookup(node.server, type: InternetAddressType.IPv4)
+          .timeout(const Duration(seconds: 6));
+      if (found.isEmpty) return node;
+      final ip = found.first.address;
+      _note('  адрес сервера определён');
+      return ProxyNode(
+        name: node.name,
+        server: ip,
+        port: node.port,
+        outbound: {...node.outbound, 'server': ip},
+      );
+    } catch (_) {
+      _note('  адрес сервера не определился обычным DNS, оставляю домен');
+      return node;
+    }
+  }
+
+  /// Быстрая проверка, что порт сервера вообще отвечает (до запуска туннеля).
+  /// Для UDP-протокола (Hysteria2) проверить нельзя.
+  Future<bool> _tcpReachable(ProxyNode node) async {
+    if (node.outbound['type'] == 'hysteria2') return true;
+    try {
+      final socket = await Socket.connect(
+        node.server,
+        node.port,
+        timeout: const Duration(seconds: 3),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _tryNode(ProxyNode original, String label) async {
     _note('Пробую $label');
+    final node = await _resolved(original);
+    if (!await _tcpReachable(node)) {
+      _note('  сервер не принимает TCP-подключения (порт закрыт или заблокирован)');
+      return false;
+    }
     _rawCurrent = VpnStatus.connecting;
+    _coreStarted = true;
     await _method.invokeMethod<void>('start', {
       'config': buildSingBoxConfig(node),
-      'name': node.name,
+      'name': original.name,
     });
     final result = await _waitFor(
       {VpnStatus.connected, VpnStatus.disconnected},
-      const Duration(seconds: 25),
+      const Duration(seconds: 20),
     );
     if (result != VpnStatus.connected) {
       _note('  не поднялся (${result == null ? 'таймаут' : 'ошибка ядра'})');
@@ -137,28 +242,38 @@ class AndroidVpnEngine implements VpnEngine {
         _note('  интернет через сервер работает');
         return true;
       }
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     _note('  туннель поднят, но интернет через него не идёт');
     return false;
   }
 
-  Future<bool> _probe() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+  Future<bool> _fetch(String url, bool Function(int) accept) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
     try {
-      final req = await client.getUrl(Uri.parse('https://cp.cloudflare.com/generate_204'));
-      final res = await req.close().timeout(const Duration(seconds: 8));
+      final req = await client.getUrl(Uri.parse(url));
+      final res = await req.close().timeout(const Duration(seconds: 5));
       await res.drain<void>();
-      return res.statusCode == 204;
-    } catch (e) {
-      _note('  проверка: $e');
+      return accept(res.statusCode);
+    } catch (_) {
       return false;
     } finally {
       client.close(force: true);
     }
   }
 
+  /// Проверяем и по IP (без DNS), и по имени (с DNS): так видно, в чём проблема.
+  Future<bool> _probe() async {
+    final r = await Future.wait([
+      _fetch('https://1.1.1.1/', (c) => c < 500),
+      _fetch('https://cp.cloudflare.com/generate_204', (c) => c == 204),
+    ]);
+    _note('  проверка: по IP ${r[0] ? 'ок' : 'нет'}, по имени ${r[1] ? 'ок' : 'нет'}');
+    return r[0] || r[1];
+  }
+
   Future<void> _stopAndWait() async {
+    if (!_coreStarted) return;
     if (_rawCurrent != VpnStatus.disconnected) {
       try {
         await _method.invokeMethod<void>('stop');
@@ -166,7 +281,8 @@ class AndroidVpnEngine implements VpnEngine {
       await _waitFor({VpnStatus.disconnected}, const Duration(seconds: 10));
     }
     // Даём сервису Android полностью завершиться перед следующим запуском.
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    _coreStarted = false;
   }
 
   void _fail(String message) {

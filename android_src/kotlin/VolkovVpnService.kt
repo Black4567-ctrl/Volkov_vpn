@@ -132,7 +132,7 @@ class VolkovVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return try {
             val root = org.json.JSONObject(config)
             val log = root.optJSONObject("log") ?: org.json.JSONObject().also { root.put("log", it) }
-            log.put("level", "info")
+            log.put("level", "warn")
             log.put("timestamp", true)
             log.put("output", file.path)
             root.toString()

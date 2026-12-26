@@ -6,13 +6,13 @@ import 'link_parser.dart';
 import 'proxy_node.dart';
 
 /// [input] — ссылка на подписку (http/https) или одна/несколько ссылок vless:// и hysteria2://.
-Future<List<ProxyNode>> loadNodes(String input) async {
+Future<ParseResult> loadNodes(String input) async {
   final text = input.trim();
   final isUrl = text.startsWith('http://') || text.startsWith('https://');
   return parseSubscription(isUrl ? await _download(text) : text);
 }
 
-List<ProxyNode> parseSubscription(String body) {
+ParseResult parseSubscription(String body) {
   var text = body.trim();
   if (text.startsWith('{') || text.startsWith('[')) {
     throw UnsupportedLinkException(
@@ -24,22 +24,36 @@ List<ProxyNode> parseSubscription(String body) {
   }
 
   final nodes = <ProxyNode>[];
-  String? firstError;
+  final skipped = <String>[];
   for (final line in const LineSplitter().convert(text)) {
     final l = line.trim();
     if (l.isEmpty || !l.contains('://')) continue;
     try {
       nodes.add(parseLink(l));
-    } on UnsupportedLinkException catch (e) {
-      firstError ??= e.message;
+    } catch (e) {
+      final reason = e is UnsupportedLinkException ? e.message : 'не удалось разобрать ссылку';
+      skipped.add('${_nameOf(l)} — $reason');
     }
   }
   if (nodes.isEmpty) {
     throw UnsupportedLinkException(
-      firstError ?? 'В подписке нет серверов VLESS или Hysteria2',
+      skipped.isEmpty
+          ? 'В подписке нет серверов VLESS или Hysteria2'
+          : 'Ни один сервер не подходит. Например: ${skipped.first}',
     );
   }
-  return nodes;
+  return ParseResult(nodes, skipped);
+}
+
+String _nameOf(String link) {
+  final i = link.indexOf('#');
+  if (i < 0) return link.split('://').first;
+  final raw = link.substring(i + 1);
+  try {
+    return Uri.decodeComponent(raw);
+  } catch (_) {
+    return raw;
+  }
 }
 
 String? _tryBase64(String s) {
