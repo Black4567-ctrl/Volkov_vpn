@@ -92,7 +92,26 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  void _showError(String message) => _snack(message, seconds: 6);
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 8),
+        action: SnackBarAction(label: 'Журнал', onPressed: _showLog),
+      ),
+    );
+  }
+
+  String _plural(int n, String one, String few, String many) {
+    final m10 = n % 10;
+    final m100 = n % 100;
+    if (m10 == 1 && m100 != 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+    return many;
+  }
+
+  String _countLabel(int n) => '$n ${_plural(n, 'подписка', 'подписки', 'подписок')}';
 
   bool get _busy =>
       _status == VpnStatus.connecting || _status == VpnStatus.disconnecting;
@@ -363,6 +382,13 @@ class _HomeScreenState extends State<HomeScreen>
           child: ListView(
             shrinkWrap: true,
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                child: Text(
+                  'Подписки: ${_countLabel(_profiles.length)}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ),
               for (final p in _profiles)
                 ListTile(
                   leading: Icon(
@@ -469,7 +495,21 @@ class _HomeScreenState extends State<HomeScreen>
           controller: controller,
           padding: const EdgeInsets.all(16),
           children: [
-            const Text('Журнал', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text('Журнал', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: log));
+                    _snack('Журнал скопирован');
+                  },
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: const Text('Копировать'),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             SelectableText(
               log,
@@ -609,6 +649,10 @@ class _HomeScreenState extends State<HomeScreen>
                             overflow: TextOverflow.ellipsis,
                             style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                           ),
+                        ),
+                        Text(
+                          _countLabel(_profiles.length),
+                          style: text.bodySmall?.copyWith(color: VolkovColors.ash),
                         ),
                         const Icon(Icons.arrow_drop_down, color: VolkovColors.ash),
                       ],

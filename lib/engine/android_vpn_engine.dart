@@ -112,6 +112,7 @@ class AndroidVpnEngine implements VpnEngine {
         'ws' => 'WebSocket',
         'grpc' => 'gRPC',
         'httpupgrade' => 'HTTPUpgrade',
+        'xhttp' => 'XHTTP',
         'http' => 'HTTP/2',
         _ => 'TCP',
       });
@@ -290,12 +291,23 @@ class AndroidVpnEngine implements VpnEngine {
 
   /// Проверяем и по IP (без DNS), и по имени (с DNS): так видно, в чём проблема.
   Future<bool> _probe() async {
-    final r = await Future.wait([
-      _fetch('https://1.1.1.1/', (c) => c < 500),
-      _fetch('https://cp.cloudflare.com/generate_204', (c) => c == 204),
-    ]);
-    _note('  проверка: по IP ${r[0] ? 'ок' : 'нет'}, по имени ${r[1] ? 'ок' : 'нет'}');
-    return r[0] || r[1];
+    // Несколько независимых адресов: у части серверов отдельные сайты могут
+    // быть недоступны, а сам туннель при этом работает.
+    final checks = <String, Future<bool>>{
+      '1.1.1.1 (IP)': _fetch('https://1.1.1.1/', (c) => c < 500),
+      '8.8.8.8 (IP)': _fetch('https://8.8.8.8/', (c) => c < 500),
+      'cloudflare': _fetch('https://cp.cloudflare.com/generate_204', (c) => c == 204),
+      'google': _fetch('https://www.gstatic.com/generate_204', (c) => c == 204),
+      'yandex': _fetch('https://ya.ru/', (c) => c < 500),
+    };
+    final results = await Future.wait(checks.values);
+    final names = checks.keys.toList();
+    final ok = <String>[];
+    for (var i = 0; i < results.length; i++) {
+      if (results[i]) ok.add(names[i]);
+    }
+    _note('  проверка: ${ok.isEmpty ? 'ничего не открылось' : 'открылось: ${ok.join(', ')}'}');
+    return ok.isNotEmpty;
   }
 
   Future<void> _stopAndWait() async {

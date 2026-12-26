@@ -158,13 +158,56 @@ Map<String, dynamic>? _transportFrom(Map<String, String> q, String host) {
       };
     case 'xhttp':
     case 'splithttp':
-      throw UnsupportedLinkException(
-        'Транспорт XHTTP ядро sing-box не поддерживает. '
-        'Нужен сервер с TCP, WebSocket, gRPC или HTTPUpgrade.',
-      );
+      return _xhttp(q, hostHeader, path);
     default:
       throw UnsupportedLinkException('Транспорт «$type» не поддерживается');
   }
+}
+
+/// XHTTP (Xray «splithttp»). Поддерживается ядром-форком sing-box-lx.
+Map<String, dynamic> _xhttp(Map<String, String> q, String hostHeader, String path) {
+  final mode = q['mode'] ?? '';
+  const modes = {'auto', 'packet-up', 'stream-up', 'stream-one'};
+  if (mode == 'stream-down') {
+    throw UnsupportedLinkException('XHTTP в режиме stream-down не поддерживается');
+  }
+  final t = <String, dynamic>{
+    'type': 'xhttp',
+    'path': path.isEmpty ? '/' : path,
+    'host': hostHeader,
+    'mode': modes.contains(mode) ? mode : 'auto',
+  };
+
+  final extraRaw = q['extra'] ?? '';
+  if (extraRaw.isNotEmpty) {
+    Object? extra;
+    try {
+      extra = jsonDecode(extraRaw);
+    } catch (_) {}
+    if (extra is Map) {
+      if (extra['downloadSettings'] != null) {
+        throw UnsupportedLinkException(
+          'XHTTP с отдельным каналом загрузки (downloadSettings) не поддерживается',
+        );
+      }
+      final pad = extra['xPaddingBytes'];
+      if (pad is String && pad.isNotEmpty) {
+        t['x_padding_bytes'] = pad;
+      } else if (pad is num) {
+        t['x_padding_bytes'] = pad.toString();
+      } else if (pad is Map && pad['from'] != null && pad['to'] != null) {
+        t['x_padding_bytes'] = '${pad['from']}-${pad['to']}';
+      }
+      if (extra['noGRPCHeader'] == true) t['no_grpc_header'] = true;
+      final headers = extra['headers'];
+      if (headers is Map && headers.isNotEmpty) {
+        t['headers'] = {
+          for (final e in headers.entries) e.key.toString(): e.value.toString(),
+        };
+      }
+    }
+  }
+  return t;
 }
 
 (String, int) _hostPort(String s) {
@@ -216,10 +259,19 @@ ProxyNode _vless(Uri uri, String name) {
   }
   if (flow.isNotEmpty) out['flow'] = flow;
 
+  final encryption = q['encryption'] ?? '';
+  if (encryption.isNotEmpty && encryption != 'none') {
+    throw UnsupportedLinkException('VLESS Encryption (постквантовое шифрование) не поддерживается');
+  }
+
   final tls = _tlsFrom(q, uri.host, security: q['security'] ?? 'none');
   if (tls != null) out['tls'] = tls;
   final transport = _transportFrom(q, uri.host);
-  if (transport != null) out['transport'] = transport;
+  if (transport != null) {
+    out['transport'] = transport;
+    // XHTTP несовместим с XTLS-Vision: flow в этом случае не нужен.
+    if (transport['type'] == 'xhttp') out.remove('flow');
+  }
 
   return ProxyNode(
     name: name.isEmpty ? uri.host : name,
