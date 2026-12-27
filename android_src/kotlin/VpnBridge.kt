@@ -14,6 +14,13 @@ object VpnBridge {
     @Volatile
     var pendingName: String = ""
 
+    /** Адрес и порт сервера (только TCP-протоколы, только IP) для проверки из сервиса. */
+    @Volatile
+    var pendingProbeHost: String = ""
+
+    @Volatile
+    var pendingProbePort: Int = 0
+
     private val listeners = CopyOnWriteArraySet<(Map<String, Any?>) -> Unit>()
 
     fun addListener(listener: (Map<String, Any?>) -> Unit) {
@@ -31,6 +38,11 @@ object VpnBridge {
 
     fun reportError(message: String) {
         emit(mapOf("error" to message))
+    }
+
+    /** Служебная заметка для журнала (не ошибка). */
+    fun reportNote(message: String) {
+        emit(mapOf("note" to message))
     }
 
     private fun emit(event: Map<String, Any?>) {

@@ -80,6 +80,8 @@ object NetworkMonitor {
         listener = null
     }
 
+    fun currentNetwork(): Network? = network
+
     fun setListener(value: InterfaceUpdateListener?) {
         listener = value
         if (value != null) executor.execute { push() }

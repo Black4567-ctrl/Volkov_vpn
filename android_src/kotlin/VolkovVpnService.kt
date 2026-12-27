@@ -56,6 +56,10 @@ class VolkovVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
 
+    /** Если обычный protect() не доходит до сервера, дополнительно привязываем сокеты к сети. */
+    @Volatile
+    private var bindToNetwork = false
+
     @Volatile
     private var started = false
 
@@ -117,11 +121,57 @@ class VolkovVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             commandServer = server
             server.startOrReloadService(withLog(config), OverrideOptions())
             running = true
+            diagnose()
             VpnBridge.setStatus("connected")
             showNotification("Подключено: ${VpnBridge.pendingName}")
         } catch (e: Throwable) {
             Log.e(TAG, "start failed", e)
             shutdown(e.message ?: e.toString())
+        }
+    }
+
+    /**
+     * Проверяем из сервиса, доходит ли сокет до сервера двумя способами:
+     * через protect() и через привязку к сети. Результат попадает в журнал,
+     * а если работает только привязка, включаем её для всех сокетов ядра.
+     */
+    private fun diagnose() {
+        val host = VpnBridge.pendingProbeHost
+        val port = VpnBridge.pendingProbePort
+        if (host.isEmpty() || port <= 0) return
+        val net = NetworkMonitor.currentNetwork()
+
+        fun attempt(prepare: (java.net.Socket) -> Unit): Pair<Boolean, String> {
+            val socket = java.net.Socket()
+            return try {
+                prepare(socket)
+                val started = System.currentTimeMillis()
+                socket.connect(java.net.InetSocketAddress(host, port), 3000)
+                true to "ок, ${System.currentTimeMillis() - started} мс"
+            } catch (e: Exception) {
+                false to "ошибка (${e.javaClass.simpleName})"
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+
+        var viaProtect: Pair<Boolean, String> = false to "не проверялось"
+        var viaNetwork: Pair<Boolean, String> = false to "сеть не определена"
+        val t1 = Thread {
+            viaProtect = attempt { if (!protect(it)) throw java.io.IOException("protect=false") }
+        }
+        val t2 = Thread {
+            if (net != null) viaNetwork = attempt { net.bindSocket(it) }
+        }
+        t1.start()
+        t2.start()
+        t1.join(5000)
+        t2.join(5000)
+
+        VpnBridge.reportNote("Проверка из сервиса: protect — ${viaProtect.second}; привязка к сети — ${viaNetwork.second}")
+        if (!viaProtect.first && viaNetwork.first) {
+            bindToNetwork = true
+            VpnBridge.reportNote("Включаю привязку сокетов ядра к сети")
         }
     }
 
@@ -226,6 +276,17 @@ class VolkovVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun autoDetectInterfaceControl(fd: Int) {
         protect(fd)
+        if (bindToNetwork) {
+            val net = NetworkMonitor.currentNetwork() ?: return
+            runCatching {
+                val dup = ParcelFileDescriptor.fromFd(fd)
+                try {
+                    net.bindSocket(dup.fileDescriptor)
+                } finally {
+                    dup.close()
+                }
+            }
+        }
     }
 
     override fun openTun(options: TunOptions): Int {

@@ -53,6 +53,12 @@ String buildSingBoxConfig(ProxyNode node) {
       'rules': [
         {'action': 'sniff'},
         {'protocol': 'dns', 'action': 'hijack-dns'},
+        // Android проверяет DNS-over-TLS на адресе туннеля; быстрый отказ вместо зависания на 5 с.
+        {
+          'ip_cidr': ['172.19.0.0/30'],
+          'port': [853],
+          'action': 'reject',
+        },
         {'ip_is_private': true, 'action': 'route', 'outbound': 'direct'},
       ],
       'final': 'proxy',

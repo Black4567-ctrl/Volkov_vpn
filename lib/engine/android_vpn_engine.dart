@@ -34,6 +34,7 @@ class AndroidVpnEngine implements VpnEngine {
   bool _coreStarted = false;
   String? _serverName;
   List<String> _skipped = const [];
+  final _secrets = <String>{};
 
   @override
   String? get serverName => _serverName;
@@ -70,6 +71,8 @@ class AndroidVpnEngine implements VpnEngine {
         _status.add(parsed);
       }
     }
+    final n = map['note'] as String?;
+    if (n != null) _note('Сервис: $n');
     final e = map['error'] as String?;
     if (e != null) {
       _note('Ядро: $e');
@@ -234,7 +237,7 @@ class AndroidVpnEngine implements VpnEngine {
       final socket = await Socket.connect(
         node.server,
         node.port,
-        timeout: const Duration(seconds: 3),
+        timeout: const Duration(seconds: 4),
       );
       socket.destroy();
       return true;
@@ -246,15 +249,21 @@ class AndroidVpnEngine implements VpnEngine {
   Future<bool> _tryNode(ProxyNode original, String label) async {
     _note('Пробую $label');
     final node = await _resolved(original);
+    _secrets
+      ..add(original.server)
+      ..add(node.server);
     if (!await _tcpReachable(node)) {
-      _note('  сервер не принимает TCP-подключения (порт закрыт или заблокирован)');
-      return false;
+      _note('  порт сервера не ответил напрямую за 4 с — всё равно пробую подключиться');
     }
+    final tcpBased = node.outbound['type'] != 'hysteria2';
+    final ipLiteral = InternetAddress.tryParse(node.server) != null;
     _rawCurrent = VpnStatus.connecting;
     _coreStarted = true;
     await _method.invokeMethod<void>('start', {
       'config': buildSingBoxConfig(node),
       'name': original.name,
+      'probeHost': (tcpBased && ipLiteral) ? node.server : '',
+      'probePort': node.port,
     });
     final result = await _waitFor(
       {VpnStatus.connected, VpnStatus.disconnected},
@@ -346,7 +355,11 @@ class AndroidVpnEngine implements VpnEngine {
       ..writeln()
       ..writeln('--- журнал ядра (последнее подключение) ---')
       ..writeln(core.isEmpty ? '(пусто)' : core);
-    return buf.toString();
+    var text = buf.toString();
+    for (final secret in _secrets) {
+      if (secret.isNotEmpty) text = text.replaceAll(secret, '<сервер>');
+    }
+    return text;
   }
 
   @override

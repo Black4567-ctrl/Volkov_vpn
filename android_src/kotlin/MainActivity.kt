@@ -35,6 +35,8 @@ class MainActivity : FlutterActivity() {
                 "start" -> {
                     VpnBridge.pendingConfig = call.argument<String>("config")
                     VpnBridge.pendingName = call.argument<String>("name") ?: ""
+                    VpnBridge.pendingProbeHost = call.argument<String>("probeHost") ?: ""
+                    VpnBridge.pendingProbePort = call.argument<Int>("probePort") ?: 0
                     requestStart(result)
                 }
                 "stop" -> {
